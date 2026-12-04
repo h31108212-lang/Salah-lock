@@ -1,1 +1,906 @@
+name: Build Salah Lock APK
 
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Assemble the debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Write the Android project
+        run: |
+          mkdir -p app/src/main/java/com/hamzaa/salahlock
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/raw
+          cat > settings.gradle.kts <<'EOF_SETTINGS'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "SalahLock"
+          include(":app")
+          EOF_SETTINGS
+          cat > build.gradle.kts <<'EOF_ROOT_GRADLE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_ROOT_GRADLE
+          cat > gradle.properties <<'EOF_GRADLE_PROPERTIES'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF_GRADLE_PROPERTIES
+          cat > app/build.gradle.kts <<'EOF_APP_GRADLE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.hamzaa.salahlock"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.hamzaa.salahlock"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              buildFeatures {
+                  compose = true
+              }
+
+              composeOptions {
+                  kotlinCompilerExtensionVersion = "1.5.14"
+              }
+          }
+
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.activity:activity-compose:1.9.0")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+          }
+          EOF_APP_GRADLE
+          cat > app/src/main/AndroidManifest.xml <<'EOF_MANIFEST'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" /><uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+              <application
+                  android:allowBackup="true"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.SalahLock">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:theme="@style/Theme.SalahLock">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".PrayerService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="Shows the full screen prayer lock the user asked for" />
+                  </service>
+
+                  <receiver
+                      android:name=".PrayerAlarmReceiver"
+                      android:exported="false" />
+
+                  <receiver
+                      android:name=".BootReceiver"
+                      android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                      </intent-filter>
+                  </receiver>
+
+              </application>
+
+          </manifest>
+          EOF_MANIFEST
+          cat > app/src/main/res/values/strings.xml <<'EOF_STRINGS'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Salah Lock</string>
+          </resources>
+          EOF_STRINGS
+          cat > app/src/main/res/values/themes.xml <<'EOF_THEMES'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.SalahLock" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">#000000</item>
+                  <item name="android:statusBarColor">#000000</item>
+              </style>
+          </resources>
+          EOF_THEMES
+          cat > app/src/main/java/com/hamzaa/salahlock/PrayerData.kt <<'EOF_PRAYER_DATA'
+          package com.hamzaa.salahlock
+
+          import android.app.AlarmManager
+          import android.app.PendingIntent
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.text.SimpleDateFormat
+          import java.util.Calendar
+          import java.util.Date
+          import java.util.Locale
+
+          data class PrayerTime(
+              val name: String,
+              val arabicName: String,
+              val hour: Int,
+              val minute: Int
+          )
+
+          object PrayerStore {
+
+              private const val PREFS_NAME = "salah_lock"
+              private const val KEY_DATE = "times_date"
+              private const val KEY_TIMES = "times_serialized"
+              private const val KEY_ENABLED = "lock_enabled" private fun prefs(context: Context) =
+                  context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+              fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+              fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, true)
+
+              fun setEnabled(context: Context, enabled: Boolean) {
+                  prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
+              }
+
+              fun cachedDate(context: Context): String = prefs(context).getString(KEY_DATE, "") ?: ""
+
+              fun load(context: Context): List<PrayerTime> {
+                  val raw = prefs(context).getString(KEY_TIMES, "") ?: ""
+                  val result = ArrayList<PrayerTime>()
+                  if (raw.isEmpty()) return result
+                  for (part in raw.split(";")) {
+                      if (part.isEmpty()) continue
+                      val fields = part.split("|")
+                      if (fields.size != 4) continue
+                      val hour = fields[2].toIntOrNull() ?: continue
+                      val minute = fields[3].toIntOrNull() ?: continue
+                      result.add(PrayerTime(fields[0], fields[1], hour, minute))
+                  }
+                  return result
+              }
+
+              fun save(context: Context, dateKey: String, times: List<PrayerTime>) {
+                  val builder = StringBuilder()
+                  for (prayer in times) {
+                      builder.append(prayer.name)
+                      builder.append("|")
+                      builder.append(prayer.arabicName)
+                      builder.append("|")
+                      builder.append(prayer.hour)
+                      builder.append("|")
+                      builder.append(prayer.minute)
+                      builder.append(";")
+                  }
+                  prefs(context).edit()
+                      .putString(KEY_DATE, dateKey)
+                      .putString(KEY_TIMES, builder.toString())
+                      .apply()
+              }
+
+              fun millisFor(dateKey: String, hour: Int, minute: Int): Long {
+                  val calendar = Calendar.getInstance()
+                  val parts = dateKey.split("-")
+                  if (parts.size == 3) {
+                      val year = parts[0].toIntOrNull()
+                      val month = parts[1].toIntOrNull()
+                      val day = parts[2].toIntOrNull()
+                      if (year != null && month != null && day != null) {
+                          calendar.set(Calendar.YEAR, year)
+                          calendar.set(Calendar.MONTH, month - 1)
+                          calendar.set(Calendar.DAY_OF_MONTH, day)
+                      }
+                  }
+                  calendar.set(Calendar.HOUR_OF_DAY, hour)
+                  calendar.set(Calendar.MINUTE, minute)
+                  calendar.set(Calendar.SECOND, 0)
+                  calendar.set(Calendar.MILLISECOND, 0)
+                  return calendar.timeInMillis
+              }
+          }
+
+          object PrayerApi {
+
+              private const val ENDPOINT =
+                  "https://api.aladhan.com/v1/timingsByCity?city=Cairo&country=Egypt&method=5"
+
+              private val wanted = listOf(
+                  Triple("Fajr", "الفجر", "Fajr"),
+                  Triple("Sunrise", "الشروق", "Sunrise"),
+                  Triple("Dhuhr", "الظهر", "Dhuhr"),
+                  Triple("Asr", "العصر", "Asr"),
+                  Triple("Maghrib", "المغرب", "Maghrib"),
+                  Triple("Isha", "العشاء", "Isha")
+              )
+
+              fun fetch(): List<PrayerTime>? {
+                  var connection: HttpURLConnection? = null
+                  try {
+                      connection = URL(ENDPOINT).openConnection() HttpURLConnection connection.connectTimeout = 15000
+                      connection.readTimeout = 15000
+                      connection.requestMethod = "GET"
+                      if (connection.responseCode != 200) return null
+                      val body = connection.inputStream.bufferedReader().use { it.readText() }
+                      val timings = JSONObject(body).getJSONObject("data").getJSONObject("timings")
+                      val result = ArrayList<PrayerTime>()
+                      for (entry in wanted) {
+                          val raw = timings.optString(entry.third, "")
+                          if (raw.isEmpty()) continue
+                          val clock = raw.trim().split(" ")[0]
+                          val halves = clock.split(":")
+                          if (halves.size < 2) continue
+                          val hour = halves[0].toIntOrNull() ?: continue
+                          val minute = halves[1].toIntOrNull() ?: continue
+                          result.add(PrayerTime(entry.first, entry.second, hour, minute))
+                      }
+                      if (result.isEmpty()) return null
+                      return result
+                  } catch (error: Exception) {
+                      return null
+                  } finally {
+                      connection?.disconnect()
+                  }
+              }
+          }
+
+          object AlarmScheduler {
+
+              fun canScheduleExact(context: Context): Boolean {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                      return manager.canScheduleExactAlarms()
+                  }
+                  return true
+              }
+
+              fun scheduleAll(context: Context) {
+                  val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                  val dateKey = PrayerStore.cachedDate(context)
+                  if (dateKey.isEmpty()) return
+                  val now = System.currentTimeMillis()
+                  val exact = canScheduleExact(context)
+                  for (prayer in PrayerStore.load(context)) {
+                      val triggerAt = PrayerStore.millisFor(dateKey, prayer.hour, prayer.minute)
+                      if (triggerAt <= now) continue
+                      val intent = Intent(context, PrayerAlarmReceiver::class.java)
+                      intent.putExtra(PrayerAlarmReceiver.EXTRA_NAME, prayer.name)
+                      intent.putExtra(PrayerAlarmReceiver.EXTRA_ARABIC, prayer.arabicName)
+                      intent.data = Uri.parse("salahlock://prayer/" + prayer.name)
+                      val pending = PendingIntent.getBroadcast(
+                          context,
+                          prayer.name.hashCode(),
+                          intent,
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                      )
+                      try {
+                          if (exact) {
+                              manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+                          } else {
+                              manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+                          }
+                      } catch (error: SecurityException) {
+                          manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+                      }
+                  }
+              }
+          }
+          EOF_PRAYER_DATA
+          cat > app/src/main/java/com/hamzaa/salahlock/PrayerAlarmReceiver.kt <<'EOF_ALARM_RECEIVER'
+          package com.hamzaa.salahlock
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intentclass PrayerAlarmReceiver : BroadcastReceiver() {
+
+              override fun onReceive(context: Context, intent: Intent) {
+                  val name = intent.getStringExtra(EXTRA_NAME) ?: "Prayer"
+                  val arabic = intent.getStringExtra(EXTRA_ARABIC) ?: "أذان"
+                  if (PrayerStore.isEnabled(context)) {
+                      PrayerService.start(context, name, arabic)
+                  }
+              }
+
+              companion object {
+                  const val EXTRA_NAME = "extra_prayer_name"
+                  const val EXTRA_ARABIC = "extra_prayer_arabic"
+              }
+          }
+          EOF_ALARM_RECEIVER
+          cat > app/src/main/java/com/hamzaa/salahlock/BootReceiver.kt <<'EOF_BOOT_RECEIVER'
+          package com.hamzaa.salahlock
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+
+          class BootReceiver : BroadcastReceiver() {
+
+              override fun onReceive(context: Context, intent: Intent) {
+                  val action = intent.action ?: return
+                  if (action == Intent.ACTION_BOOT_COMPLETED || action == "android.intent.action.QUICKBOOT_POWERON") {
+                      if (PrayerStore.isEnabled(context)) {
+                          AlarmScheduler.scheduleAll(context)
+                      }
+                  }
+              }
+          }
+          EOF_BOOT_RECEIVER
+          cat > app/src/main/java/com/hamzaa/salahlock/PrayerService.kt <<'EOF_SERVICE'
+          package com.hamzaa.salahlock
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.media.AudioAttributes
+          import android.media.AudioManager
+          import android.media.MediaPlayer
+          import android.os.Build
+          import android.os.IBinder
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class PrayerService : Service() {
+
+              private var windowManager: WindowManager? = null
+              private var overlayView: View? = null
+              private var player: MediaPlayer? = null
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val name = intent?.getStringExtra(EXTRA_NAME) ?: "Prayer"
+                  val arabic = intent?.getStringExtra(EXTRA_ARABIC) ?: "أذان"
+                  startAsForeground(name, arabic)
+                  if (!Settings.canDrawOverlays(this)) {
+                      // Without the overlay permission the full screen lock cannot be drawn.
+                      // The high importance notification is all we can show, so stop here.
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  showOverlay(arabic)
+                  playAdhan()
+                  return START_STICKY
+              }
+
+              private fun startAsForeground(name: String, arabic: String) {
+                  val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager CHANNEL_ID,
+                          "Prayer lock",
+                          NotificationManager.IMPORTANCE_HIGH
+                      )
+                      manager.createNotificationChannel(channel)
+                  }
+                  val openApp = PendingIntent.getActivity(
+                      this,
+                      0,
+                      Intent(this, MainActivity::class.java),
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val notification: Notification = Notification.Builder(this, CHANNEL_ID)
+                      .setContentTitle(name)
+                      .setContentText(arabic)
+                      .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                      .setContentIntent(openApp)
+                      .setOngoing(true)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                  } else {
+                      startForeground(NOTIFICATION_ID, notification)
+                  }
+              }
+
+              private fun showOverlay(arabic: String) {
+                  if (overlayView != null) return
+                  val manager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  windowManager = manager
+
+                  val root = FrameLayout(this)
+                  root.setBackgroundColor(Color.BLACK)
+
+                  val column = LinearLayout(this)
+                  column.orientation = LinearLayout.VERTICAL
+                  column.gravity = Gravity.CENTER
+
+                  val title = TextView(this)
+                  title.text = arabic
+                  title.setTextColor(Color.WHITE)
+                  title.textSize = 54f
+                  title.gravity = Gravity.CENTER
+
+                  val dismiss = Button(this)
+                  dismiss.text = "والله صليت"
+                  dismiss.textSize = 22f
+
+                  column.addView(title)
+                  column.addView(dismiss)
+
+                  val columnParams = FrameLayout.LayoutParams(
+                      FrameLayout.LayoutParams.MATCH_PARENT,
+                      FrameLayout.LayoutParams.MATCH_PARENT
+                  )
+                  columnParams.gravity = Gravity.CENTER
+                  root.addView(column, columnParams)
+
+                  val params = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                          WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                          WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  params.gravity = Gravity.CENTER
+
+                  dismiss.setOnClickListener { dismissOverlay() }
+
+                  try {
+                      manager.addView(root, params)
+                      overlayView = root
+                  } catch (error: Exception) {
+                      overlayView = null
+                      stopSelf()
+                  }
+              }
+
+              private fun playAdhan() {
+                  try {
+                      val attributes = AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_ALARM)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                          .build()
+                      // Placeholder tone: a two second WAV that the build step generates into
+                      // res/raw/adhan_tone.wav. It is not a real adhan recording. val created = MediaPlayer.create(
+                          this,
+                          R.raw.adhan_tone,
+                          attributes,
+                          AudioManager.AUDIO_SESSION_ID_GENERATE
+                      )
+                      if (created == null) return
+                      created.isLooping = false
+                      created.setOnCompletionListener { finished ->
+                          finished.release()
+                          if (player === finished) player = null
+                      }
+                      player = created
+                      created.start()
+                  } catch (error: Exception) {
+                      player = null
+                  }
+              }
+
+              private fun stopAdhan() {
+                  val current = player
+                  player = null
+                  if (current == null) return
+                  try {
+                      if (current.isPlaying) current.stop()
+                  } catch (error: Exception) {
+                  }
+                  try {
+                      current.release()
+                  } catch (error: Exception) {
+                  }
+              }
+
+              private fun dismissOverlay() {
+                  val view = overlayView
+                  overlayView = null
+                  if (view != null) {
+                      try {
+                          windowManager?.removeView(view)
+                      } catch (error: Exception) {
+                      }
+                  }
+                  stopAdhan()
+                  stopSelf()
+              }
+
+              override fun onDestroy() {
+                  val view = overlayView
+                  overlayView = null
+                  if (view != null) {
+                      try {
+                          windowManager?.removeView(view)
+                      } catch (error: Exception) {
+                      }
+                  }
+                  stopAdhan()
+                  super.onDestroy()
+              }
+
+              companion object {
+                  const val EXTRA_NAME = "extra_service_name"
+                  const val EXTRA_ARABIC = "extra_service_arabic"
+                  private const val CHANNEL_ID = "salah_lock_prayer"
+                  private const val NOTIFICATION_ID = 101
+
+                  fun start(context: Context, name: String, arabic: String) {
+                      val intent = Intent(context, PrayerService::class.java)
+                      intent.putExtra(EXTRA_NAME, name)
+                      intent.putExtra(EXTRA_ARABIC, arabic)
+                      context.startForegroundService(intent)
+                  }
+              }
+          }
+          EOF_SERVICE
+          cat > app/src/main/java/com/hamzaa/salahlock/MainActivity.kt <<'EOF_MAIN'
+          package com.hamzaa.salahlock
+
+          import android.Manifest
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Settings
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material3.Button
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      val channel = NotificationChannel( import androidx.compose.material3.Card
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.OutlinedButton
+          import androidx.compose.material3.Surface
+          import androidx.compose.material3.Switch
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.LaunchedEffect
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import java.util.Locale
+
+          class MainActivity : ComponentActivity() {
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                  }
+                  setContent {
+                      MaterialTheme {
+                          Surface(
+                              modifier = Modifier.fillMaxSize(),
+                              color = MaterialTheme.colorScheme.background
+                          ) {
+                              SalahLockScreen()
+                          }
+                      }
+                  }
+              }
+          }
+
+          private fun clockText(hour: Int, minute: Int): String =
+              String.format(Locale.US, "%02d:%02d", hour, minute)
+
+          private fun nextPrayer(times: List<PrayerTime>, dateKey: String): PrayerTime? {
+              if (times.isEmpty() || dateKey.isEmpty()) return null
+              val now = System.currentTimeMillis()
+              var best: PrayerTime? = null
+              var bestMillis = Long.MAX_VALUE
+              for (prayer in times) {
+                  val millis = PrayerStore.millisFor(dateKey, prayer.hour, prayer.minute)
+                  if (millis > now && millis < bestMillis) {
+                      bestMillis = millis
+                      best = prayer
+                  }
+              }
+              return best
+          }
+
+          @Composable
+          private fun SalahLockScreen() {
+              val context = LocalContext.current
+              val handler = remember { Handler(Looper.getMainLooper()) }
+
+              var enabled by remember { mutableStateOf(PrayerStore.isEnabled(context)) }
+              var times by remember { mutableStateOf(PrayerStore.load(context)) }
+              var dateKey by remember { mutableStateOf(PrayerStore.cachedDate(context)) }
+              var status by remember { mutableStateOf("") }
+              var loading by remember { mutableStateOf(false) }
+
+              fun refresh(force: Boolean) {
+                  val today = PrayerStore.todayKey()
+                  val needsFetch = force || dateKey != today || times.isEmpty()
+                  if (!needsFetch) {
+                      status = "Showing the times saved for " + today
+                      return
+                  }
+                  loading = true
+                  status = "Loading prayer times for Cairo..."
+                  Thread {
+                      val fetched = PrayerApi.fetch()
+                      handler.post {
+                          loading = false
+                          if (fetched == null) {
+                              status = "Could not reach the prayer times service. Try again in a moment."
+                          } else { PrayerStore.save(context, today, fetched)
+                              times = fetched
+                              dateKey = today
+                              AlarmScheduler.scheduleAll(context)
+                              status = "Times saved for " + today
+                          }
+                      }
+                  }.start()
+              }
+
+              // One fetch per day: the cache remembers the date it was written for.
+              LaunchedEffect(Unit) { refresh(false) }
+
+              val upcoming = nextPrayer(times, dateKey)
+              val overlayGranted = Settings.canDrawOverlays(context)
+              val exactGranted = AlarmScheduler.canScheduleExact(context)
+
+              Column(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .verticalScroll(rememberScrollState())
+                      .padding(20.dp)
+              ) {
+                  Text(text = "Salah Lock", fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                  Text(text = "Cairo, Egypt", fontSize = 16.sp)
+                  Spacer(modifier = Modifier.height(16.dp))
+
+                  Card(modifier = Modifier.fillMaxWidth()) {
+                      Row(
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .padding(16.dp),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Column(modifier = Modifier.weight(1f)) {
+                              Text(text = "Lock the phone at prayer time", fontWeight = FontWeight.Bold)
+                              Text(text = if (enabled) "On" else "Off", fontSize = 14.sp)
+                          }
+                          Switch(
+                              checked = enabled,
+                              onCheckedChange = { value ->
+                                  enabled = value
+                                  PrayerStore.setEnabled(context, value)
+                                  if (value) {
+                                      AlarmScheduler.scheduleAll(context)
+                                      status = "Alarms armed for today"
+                                  } else {
+                                      status = "Alarms off"
+                                  }
+                              }
+                          )
+                      }
+                  }
+
+                  Spacer(modifier = Modifier.height(16.dp))
+                  if (upcoming == null) {
+                      Text(text = "Next prayer: none left today", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                  } else {
+                      Text(
+                          text = "Next prayer: " + upcoming.arabicName + " at " + clockText(upcoming.hour, upcoming.minute),
+                          fontSize = 18.sp,
+                          fontWeight = FontWeight.Bold
+                      )
+                  }
+
+                  Spacer(modifier = Modifier.height(12.dp))
+                  for (prayer in times) {
+                      Row(
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .padding(vertical = 6.dp)
+                      ) {
+                          Text(text = prayer.arabicName, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                          Text(text = prayer.name, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                          Text(text = clockText(prayer.hour, prayer.minute), fontSize = 18.sp)
+                      }
+                  }
+                  if (times.isEmpty()) {
+                      Text(text = "No times saved yet.", fontSize = 14.sp)
+                  }
+
+                  Spacer(modifier = Modifier.height(20.dp))
+                  Text( text = "Overlay permission: " + if (overlayGranted) "granted" else "not granted",
+                      fontSize = 14.sp
+                  )
+                  Text(
+                      text = "Exact alarm permission: " + if (exactGranted) "granted" else "not granted",
+                      fontSize = 14.sp
+                  )
+
+                  Spacer(modifier = Modifier.height(12.dp))
+                  Button(
+                      onClick = {
+                          val intent = Intent(
+                              Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:" + context.packageName)
+                          )
+                          context.startActivity(intent)
+                      },
+                      modifier = Modifier.fillMaxWidth()
+                  ) {
+                      Text(text = "Allow the full screen lock")
+                  }
+
+                  Spacer(modifier = Modifier.height(8.dp))
+                  OutlinedButton(
+                      onClick = {
+                          if (Build.VERSION.SDK_INT >= 31) {
+                              val intent = Intent(
+                                  Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                  Uri.parse("package:" + context.packageName)
+                              )
+                              context.startActivity(intent)
+                          }
+                      },
+                      modifier = Modifier.fillMaxWidth()
+                  ) {
+                      Text(text = "Allow exact alarms")
+                  }
+
+                  Spacer(modifier = Modifier.height(8.dp))
+                  Button(
+                      onClick = { PrayerService.start(context, "Test", "أذان تجريبي") },
+                      modifier = Modifier.fillMaxWidth()
+                  ) {
+                      Text(text = "Test the lock screen now")
+                  }
+
+                  Spacer(modifier = Modifier.height(8.dp))
+                  OutlinedButton(
+                      onClick = { refresh(true) },
+                      enabled = !loading,
+                      modifier = Modifier.fillMaxWidth()
+                  ) {
+                      Text(text = if (loading) "Refreshing..." else "Refresh prayer times")
+                  }
+
+                  if (status.isNotEmpty()) {
+                      Spacer(modifier = Modifier.height(12.dp))
+                      Text(text = status, fontSize = 14.sp)
+                  }
+              }
+          }
+          EOF_MAIN
+          python3 - <<'EOF_WAV'
+          import math, struct, wave
+          rate = 22050
+          seconds = 2.0
+          total = int(rate * seconds)
+          frames = bytearray()
+          for i in range(total):
+              t = i / rate
+              attack = min(1.0, t / 0.05)
+              release = min(1.0, (seconds - t) / 0.35)
+              envelope = attack * release
+              value = int(11000 * envelope * math.sin(2 * math.pi * 660 * t))
+              frames += struct.pack("<h", value)
+          handle = wave.open("app/src/main/res/raw/adhan_tone.wav", "w")
+          handle.setnchannels(1)
+          handle.setsampwidth(2)
+          handle.setframerate(rate)
+          handle.writeframes(bytes(frames))
+          handle.close()
+          print("wrote the placeholder adhan tone")
+          EOF_WAV
+          find . -maxdepth 6 -type f -not -path './.git/*' | sort
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+
+      - name: Assemble the debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: salah-lock-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
